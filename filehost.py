@@ -13,6 +13,7 @@ Reference: https://filehost.net/api-docs (Markdown: /api-docs.md, OpenAPI: /open
 License: MIT
 """
 
+import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -24,12 +25,15 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 __all__ = ["FileHost", "FileHostError", "verify_webhook"]
 
 DEFAULT_BASE_URL = "https://filehost.net"
 # Files above this size go through the resumable (chunked) upload.
 CHUNKED_THRESHOLD = 64 * 1024 * 1024
+# Parts of a resumable upload sent at once: at least, and at most on a fast line.
+CHUNK_PARALLEL = 3
+CHUNK_PARALLEL_MAX = 8
 
 
 class FileHostError(Exception):
@@ -200,23 +204,42 @@ class FileHost:
         state = self._send(self._url("/api/uploads/chunked"), "POST", urllib.parse.urlencode(params).encode("ascii"),
                            {"Content-Type": "application/x-www-form-urlencoded"}, envelope=False)
         upload_id, chunk = state["upload_id"], int(state["chunk_bytes"])
-        # Parts may go straight to the upload host (chunk_url), authorized by chunk_token.
-        part_base = state.get("chunk_url") or self._url("/api/uploads/chunked/%s/" % upload_id)
+        # Parts may go straight to the upload host (chunk_url), authorized by chunk_token; all to one
+        # URL, the index in X-Chunk-Index.
+        part_url = (state.get("chunk_url") or self._url("/api/uploads/chunked/%s/" % upload_id)) + "chunk"
         part_headers = {"Content-Type": "application/octet-stream"}
         if state.get("chunk_token"):
             part_headers["X-Upload-Token"] = state["chunk_token"]
-        missing = list(state.get("missing") or [])
-        sent = size - sum(min(chunk, size - i * chunk) for i in missing)
+        queue = list(state.get("missing") or [])
+        before = sent = size - sum(min(chunk, size - i * chunk) for i in queue)
         if progress:
             progress(sent, size)
-        with open(path, "rb") as fh:
-            for index in missing:
-                fh.seek(index * chunk)
-                data = fh.read(chunk)
-                self._send(part_base + str(index), "POST", data, part_headers, envelope=False)
-                sent += len(data)
-                if progress:
-                    progress(sent, size)
+
+        def send_part(index, data):
+            self._send(part_url, "POST", data, dict(part_headers, **{"X-Chunk-Index": str(index)}), envelope=False)
+            return len(data)
+
+        # Parts in parallel: 3, more on a fast line (about 3 s of sending queued, at most 8).
+        started = time.monotonic()
+        with open(path, "rb") as fh, concurrent.futures.ThreadPoolExecutor(max_workers=CHUNK_PARALLEL_MAX) as pool:
+            running = set()
+            while queue or running:
+                rate = (sent - before) / max(0.5, time.monotonic() - started)
+                target = max(CHUNK_PARALLEL, min(CHUNK_PARALLEL_MAX, -(-int(rate * 3) // chunk) + 2))
+                while queue and len(running) < target:
+                    index = queue.pop(0)
+                    fh.seek(index * chunk)
+                    running.add(pool.submit(send_part, index, fh.read(chunk)))
+                finished, running = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in finished:
+                    try:
+                        sent += future.result()
+                    except BaseException:
+                        for other in running:
+                            other.cancel()
+                        raise
+                    if progress:
+                        progress(sent, size)
         done = self._send(self._url("/api/uploads/chunked/%s/complete" % upload_id), "POST", b"", envelope=False)
         done.setdefault("file_code", done.get("code"))
         return done
