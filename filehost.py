@@ -25,10 +25,10 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 __all__ = ["FileHost", "FileHostError", "verify_webhook"]
 
-DEFAULT_BASE_URL = "https://filehost.net"
+DEFAULT_BASE_URL = "https://api.filehost.net"
 # Files above this size go through the resumable (chunked) upload.
 CHUNKED_THRESHOLD = 64 * 1024 * 1024
 # Parts of a resumable upload sent at once: at least, and at most on a fast line.
@@ -68,7 +68,7 @@ def _clean(params):
 
 
 class FileHost:
-    """Client for https://filehost.net/api. Every method returns the `result` of the answer."""
+    """Client for https://api.filehost.net. Every method returns the `result` of the answer."""
 
     def __init__(self, api_key=None, base_url=None, timeout=60, max_retries=3, user_agent=None):
         self.api_key = api_key or os.environ.get("FILEHOST_API_KEY", "")
@@ -84,6 +84,8 @@ class FileHost:
     # -- transport ---------------------------------------------------------------------------
 
     def _url(self, path, params=None):
+        if not path.startswith("http") and path.startswith("/api/") and self.base_url.lower().split("://", 1)[-1].startswith("api."):
+            path = path[4:]  # on the API host (api.filehost.net) the paths have no /api prefix
         url = path if path.startswith("http") else self.base_url + path
         params = _clean(params)
         if params:
@@ -153,9 +155,6 @@ class FileHost:
     def account_stats(self, last=None, from_date=None, to_date=None):
         """Daily views and earnings: the last N days (default 7, max 120) or a date range (YYYY-MM-DD)."""
         return self.request("/api/account/stats", {"last": last, "from_date": from_date, "to_date": to_date})
-
-    def dmca_list(self, page=None, per_page=None):
-        return self.request("/api/dmca/list", {"page": page, "per_page": per_page})
 
     # -- upload ------------------------------------------------------------------------------
 
