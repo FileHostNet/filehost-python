@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 __all__ = ["FileHost", "FileHostError", "verify_webhook"]
 
 DEFAULT_BASE_URL = "https://api.filehost.net"
@@ -162,9 +162,9 @@ class FileHost:
         """The URL a file is POSTed to (multipart field `file`)."""
         return self.request("/api/upload/server")
 
-    def upload_token(self, folder_id=None, ttl=None):
-        """A short-lived token for uploads from a browser (upload widget)."""
-        return self.request("/api/upload/token", {"fld_id": folder_id, "ttl": ttl})
+    def upload_token(self, folder_id=None, ttl=None, any_file=False):
+        """A short-lived token for uploads from a browser (upload widget). Videos only, with any_file every kind of file."""
+        return self.request("/api/upload/token", {"fld_id": folder_id, "ttl": ttl, "files": 1 if any_file else None})
 
     def upload(self, path, title=None, folder_id=None, chunked=None, progress=None):
         """Upload a local file and return its file info (with `file_code`).
