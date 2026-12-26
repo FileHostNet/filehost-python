@@ -1,15 +1,15 @@
 [build-system]
-requires = ["setuptools>=77"]
+# The license as a table: newer forms need a setuptools that no longer runs on Python 3.8.
+requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "filehost"
-version = "1.0.3"
+version = "1.0.4"
 description = "Official Python client for the FileHost.net video and file hosting API"
 readme = "README.md"
 requires-python = ">=3.8"
-license = "MIT"
-license-files = ["LICENSE"]
+license = {text = "MIT"}
 authors = [{name = "FileHost.net", email = "support@filehost.net"}]
 keywords = ["filehost", "video hosting", "file hosting", "upload", "api", "client", "hls"]
 classifiers = [

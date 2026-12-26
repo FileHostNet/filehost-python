@@ -23,6 +23,8 @@ for f in fh.iter_files():
 
 Errors raise `FileHostError` with `status` (the HTTP status) and `message`. Rate limits (429) and busy servers (503) are retried after the `Retry-After` time.
 
+`upload()` takes `progress(sent, total)`, `queue_timeout` (seconds to wait while your encoding queue is full, default 3600, 0 = not at all) and `on_start(upload_id)`, whose id `cancel_upload()` takes. Files that are not videos: pass `type="file"` to `file_list`, `iter_files`, `search`, `folder_list` and `folder_create`.
+
 Webhooks:
 
 ```python
