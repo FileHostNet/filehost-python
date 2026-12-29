@@ -29,20 +29,60 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 __all__ = ["FileHost", "FileHostError", "verify_webhook"]
 
 DEFAULT_BASE_URL = "https://api.filehost.net"
 # Files above this size go through the resumable (chunked) upload.
 CHUNKED_THRESHOLD = 64 * 1024 * 1024
 # Parts of a resumable upload sent at once: at least, and at most on a fast line.
-CHUNK_PARALLEL = 3
-CHUNK_PARALLEL_MAX = 8
+CHUNK_PARALLEL = 6
+CHUNK_PARALLEL_MAX = 16
 # Longest Retry-After waited for; a longer one is raised, with retry_after, for the caller to decide.
 MAX_RETRY_WAIT = 300
 # A finished upload is asked for this long while the server works on it or cannot be reached.
 FINISH_WAIT = 900
+# What the system may hold of a body after Python handed it over, and the slowest line it goes out on (bytes a second).
+_SEND_BUFFER = 16 * 1024 * 1024
+_SLOWEST_LINE = 32 * 1024
 _GATEWAY = (502, 504, 520, 521, 522, 523, 524)
+
+
+class _SlowLine:
+    """A connection that waits longer for the answer to a large body: the end of it may still be on its way."""
+
+    _bytes = 0
+
+    def request(self, method, url, body=None, headers={}, **options):
+        self._bytes = int(headers.get("Content-Length") or 0)
+        super().request(method, url, body, headers, **options)
+
+    def getresponse(self):
+        if self.sock is not None and self._bytes:
+            self.sock.settimeout(self.timeout + min(self._bytes, _SEND_BUFFER) / _SLOWEST_LINE)
+        return super().getresponse()
+
+
+class _HTTPConnection(_SlowLine, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConnection(_SlowLine, http.client.HTTPSConnection):
+    pass
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._context)
+
+
+# Proxies from the environment work as with urlopen().
+_OPENER = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
 
 
 class FileHostError(Exception):
@@ -108,7 +148,8 @@ class FileHost:
         """One HTTP request. Retries on 429/503 and, unless `repeat` is false (a call that must not
         run twice), on network errors, timeouts and gateway errors. Returns the decoded JSON.
 
-        `timeout` limits standing still, not the whole request: a body goes out in small blocks.
+        `timeout` limits standing still, not the whole request: a body goes out in small blocks. On a slow
+        line the end of it is still on its way while the answer is waited for, so that gets time too.
         """
         retries = self.max_retries if retries is None else retries
         attempt = 0
@@ -126,7 +167,7 @@ class FileHost:
             backoff = min(2 ** (attempt + 1), 30) * self.retry_delay
             try:
                 try:
-                    with urllib.request.urlopen(req, timeout=self.timeout) as res:
+                    with _OPENER.open(req, timeout=self.timeout) as res:
                         status = res.status
                         self._remember_limits(res.headers)
                         raw = res.read()
@@ -283,7 +324,7 @@ class FileHost:
             progress(sent, size)
         stop = threading.Event()
 
-        # Parts in parallel: 3, more on a fast line (about 3 s of sending queued, at most 8).
+        # Parts in parallel: 6, more on a fast line (about 3 s of sending queued, at most 16).
         started = time.monotonic()
         with open(path, "rb") as fh, concurrent.futures.ThreadPoolExecutor(max_workers=CHUNK_PARALLEL_MAX) as pool:
             running = set()
