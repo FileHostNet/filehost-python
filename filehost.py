@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 __all__ = ["FileHost", "FileHostError", "verify_webhook"]
 
 DEFAULT_BASE_URL = "https://api.filehost.net"
@@ -46,43 +46,6 @@ FINISH_WAIT = 900
 _SEND_BUFFER = 16 * 1024 * 1024
 _SLOWEST_LINE = 32 * 1024
 _GATEWAY = (502, 504, 520, 521, 522, 523, 524)
-
-
-class _SlowLine:
-    """A connection that waits longer for the answer to a large body: the end of it may still be on its way."""
-
-    _bytes = 0
-
-    def request(self, method, url, body=None, headers={}, **options):
-        self._bytes = int(headers.get("Content-Length") or 0)
-        super().request(method, url, body, headers, **options)
-
-    def getresponse(self):
-        if self.sock is not None and self._bytes:
-            self.sock.settimeout(self.timeout + min(self._bytes, _SEND_BUFFER) / _SLOWEST_LINE)
-        return super().getresponse()
-
-
-class _HTTPConnection(_SlowLine, http.client.HTTPConnection):
-    pass
-
-
-class _HTTPSConnection(_SlowLine, http.client.HTTPSConnection):
-    pass
-
-
-class _HTTPHandler(urllib.request.HTTPHandler):
-    def http_open(self, req):
-        return self.do_open(_HTTPConnection, req)
-
-
-class _HTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req):
-        return self.do_open(_HTTPSConnection, req, context=self._context)
-
-
-# Proxies from the environment work as with urlopen().
-_OPENER = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
 
 
 class FileHostError(Exception):
@@ -137,11 +100,16 @@ class FileHost:
     def _url(self, path, params=None):
         if not path.startswith("http") and path.startswith("/api/") and self.base_url.lower().split("://", 1)[-1].startswith("api."):
             path = path[4:]  # on the API host (api.filehost.net) the paths have no /api prefix
-        url = path if path.startswith("http") else self.base_url + path
+        base = self._site() if re.match(r"/[evdf]/", path) else self.base_url  # pages are on the site
+        url = path if path.startswith("http") else base + path
         params = _clean(params)
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
         return url
+
+    def _site(self):
+        """The site of the API host: the player and the watch pages are there."""
+        return re.sub(r"^(https?://)api\.", r"\1", self.base_url, flags=re.I)
 
     def _send(self, url, method="GET", data=None, headers=None, envelope=True, repeat=True, retries=None, send_key=True,
               max_wait=MAX_RETRY_WAIT):
@@ -152,6 +120,8 @@ class FileHost:
         line the end of it is still on its way while the answer is waited for, so that gets time too.
         """
         retries = self.max_retries if retries is None else retries
+        # urlopen has one limit for connecting, sending and the answer.
+        timeout = self.timeout + min(len(data or b""), _SEND_BUFFER) / _SLOWEST_LINE
         attempt = 0
         while True:
             req = urllib.request.Request(url, data=None if data is None else io.BytesIO(data), method=method)
@@ -167,7 +137,7 @@ class FileHost:
             backoff = min(2 ** (attempt + 1), 30) * self.retry_delay
             try:
                 try:
-                    with _OPENER.open(req, timeout=self.timeout) as res:
+                    with urllib.request.urlopen(req, timeout=timeout) as res:
                         status = res.status
                         self._remember_limits(res.headers)
                         raw = res.read()
@@ -224,6 +194,9 @@ class FileHost:
     def account_stats(self, last=None, from_date=None, to_date=None):
         """Daily views and earnings: the last N days (default 7, max 120) or a date range (YYYY-MM-DD)."""
         return self.request("/api/account/stats", {"last": last, "from_date": from_date, "to_date": to_date})
+
+    def dmca_list(self, page=None, per_page=None):
+        return self.request("/api/dmca/list", {"page": page, "per_page": per_page})
 
     # -- upload ------------------------------------------------------------------------------
 
@@ -421,6 +394,7 @@ class FileHost:
         result = dict(done)
         result.update(row)
         result["file_code"] = code
+        result["status"] = done.get("status", "ok")  # "ok" for a resumable upload since 1.0.0
         return result
 
     def clone(self, file_code, folder_id=None):
@@ -546,9 +520,7 @@ class FileHost:
         for i, (url, label) in enumerate(subtitles or [], 1):
             params["c%d_file" % i] = url
             params["c%d_label" % i] = label
-        # The player is on the site, not on the API host.
-        site = re.sub(r"^(https?://)api\.", r"\1", self.base_url, flags=re.I)
-        return self._url(site + "/e/" + urllib.parse.quote(file_code), params)
+        return self._url("/e/" + urllib.parse.quote(file_code), params)
 
 
 def verify_webhook(body, signature_header, secret, tolerance=300):

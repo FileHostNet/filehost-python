@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.6 (2026-12-29)
+
+- Code written for 1.0.0 works unchanged again: a resumable upload answers `status` "ok" (1.0.4 and 1.0.5 said 200), addresses of watch and embed pages point to the site, and `dmca_list()` is back.
+- An opener set with `urllib.request.install_opener()` (a proxy, own certificates) is used again.
+
 ## 1.0.5 (2026-12-29)
 
 - Faster uploads of large files: 6 parts go up at once from the start (was 3), up to 16 on a fast connection (was 8).
